@@ -24,9 +24,15 @@ class ParentSelection:
             -The indices of the selected solutions.
         """
 
-        # Return the indices of the sorted solutions (all solutions in the population).
-        # This function works with both single- and multi-objective optimization problems.
-        fitness_sorted = self.sort_solutions_nsga2(fitness=fitness)
+        # Handle dictionary format fitness
+        if type(fitness[0]) is dict:
+            # Extract fitness values from dictionaries
+            fitness_values = [sol["fitness"] for sol in fitness]
+            fitness_sorted = numpy.argsort(fitness_values)[::-1]
+        else:
+            # Return the indices of the sorted solutions (all solutions in the population).
+            # This function works with both single- and multi-objective optimization problems.
+            fitness_sorted = self.sort_solutions_nsga2(fitness=fitness)
 
         # Selecting the best individuals in the current generation as parents for producing the offspring of the next generation.
         if self.gene_type_single == True:
@@ -35,9 +41,21 @@ class ParentSelection:
             parents = numpy.empty((num_parents, self.population.shape[1]), dtype=object)
 
         for parent_num in range(num_parents):
-            parents[parent_num, :] = self.population[fitness_sorted[parent_num], :].copy()
+            # Handle both single index and array cases (for multi-objective)
+            idx = fitness_sorted[parent_num]
+            # Only handle array case if it's a multi-objective result containing both rank and index
+            if isinstance(idx, (numpy.ndarray, list)) and len(idx) >= 2:
+                idx = idx[0]
+            parents[parent_num, :] = self.population[idx, :].copy()
 
-        return parents, numpy.array(fitness_sorted[:num_parents])
+        # Extract just the indices for the return value
+        fitness_sorted_indices = []
+        for x in fitness_sorted[:num_parents]:
+            if isinstance(x, (numpy.ndarray, list)) and len(x) >= 2:
+                fitness_sorted_indices.append(x[0])
+            else:
+                fitness_sorted_indices.append(x)
+        return parents, numpy.array(fitness_sorted_indices)
 
     def rank_selection(self, fitness, num_parents):
 
@@ -73,6 +91,9 @@ class ParentSelection:
                     # The variable idx has the rank of solution but not its index in the population.
                     # Return the correct index of the solution.
                     mapped_idx = fitness_sorted[idx]
+                    # Only handle array case if it's a multi-objective result containing both rank and index
+                    if isinstance(mapped_idx, (numpy.ndarray, list)) and len(mapped_idx) >= 2:
+                        mapped_idx = mapped_idx[0]
                     parents[parent_num, :] = self.population[mapped_idx, :].copy()
                     parents_indices.append(mapped_idx)
                     break
@@ -131,7 +152,18 @@ class ParentSelection:
             rand_indices = numpy.random.randint(low=0, high=len(fitness), size=self.K_tournament)
 
             # Find the rank of the candidate solutions. The lower the rank, the better the solution.
-            rand_indices_rank = [fitness_sorted.index(rand_idx) for rand_idx in rand_indices]
+            rand_indices_rank = []
+            for rand_idx in rand_indices:
+                # Handle both single index and array cases
+                for i, sorted_val in enumerate(fitness_sorted):
+                    if isinstance(sorted_val, (numpy.ndarray, list)) and len(sorted_val) >= 2:
+                        if sorted_val[0] == rand_idx:
+                            rand_indices_rank.append(i)
+                            break
+                    else:
+                        if sorted_val == rand_idx:
+                            rand_indices_rank.append(i)
+                            break
             # Select the solution with the lowest rank as a parent.
             selected_parent_idx = rand_indices_rank.index(min(rand_indices_rank))
 

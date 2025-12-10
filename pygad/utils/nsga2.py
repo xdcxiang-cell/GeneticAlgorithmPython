@@ -84,6 +84,11 @@ class NSGA2:
         """
 
         # Verify that the problem is multi-objective optimization as non-dominated sorting is only applied to multi-objective problems.
+        # Handle dictionary format fitness values
+        if isinstance(fitness[0], dict):
+            # Extract the actual fitness values from the dictionary
+            fitness = [sol_fitness["fitness"] for sol_fitness in fitness]
+        
         if type(fitness[0]) in [list, tuple, numpy.ndarray]:
             pass
         elif type(fitness[0]) in self.supported_int_float_types:
@@ -128,14 +133,14 @@ class NSGA2:
     def crowding_distance(self, pareto_front, fitness):
         """
         Calculate the crowding distance for all solutions in the current pareto front.
-    
+
         Parameters
         ----------
         pareto_front : TYPE
             The set of solutions in the current pareto front.
         fitness : TYPE
             The fitness of the current population.
-    
+
         Returns
         -------
         obj_crowding_dist_list : TYPE
@@ -147,7 +152,11 @@ class NSGA2:
         crowding_dist_pop_sorted_indices : TYPE
             The indices of the solutions (relative to the population) sorted by the crowding distance.
         """
-    
+        # Handle dictionary format fitness values
+        if len(fitness) > 0 and isinstance(fitness[0], dict):
+            # Extract the actual fitness values from the dictionary
+            fitness = numpy.array([sol_fitness["fitness"] for sol_fitness in fitness])
+
         # Each solution in the pareto front has 2 elements:
             # 1) The index of the solution in the population.
             # 2) A list of the fitness values for all objectives of the solution.
@@ -238,7 +247,7 @@ class NSGA2:
         At first, non-dominated sorting is applied to classify the solutions into pareto fronts.
         Then the solutions inside each front are sorted using crowded distance.
         The solutions inside pareto front X always come before those in front X+1.
-    
+
         Parameters
         ----------
         fitness: The fitness of the entire population.
@@ -248,8 +257,16 @@ class NSGA2:
         -------
         solutions_sorted : TYPE
             The indices of the sorted solutions.
-    
+
         """
+        # Save original fitness for later use in crowding_distance
+        original_fitness = fitness.copy()
+        
+        # Handle dictionary format fitness values
+        if len(fitness) > 0 and isinstance(fitness[0], dict):
+            # Extract the actual fitness values from the dictionary
+            fitness = numpy.array([sol_fitness["fitness"] for sol_fitness in fitness])
+
         if type(fitness[0]) in [list, tuple, numpy.ndarray]:
             # Multi-objective optimization problem.
             solutions_sorted = []
@@ -265,10 +282,15 @@ class NSGA2:
             for pareto_front in pareto_fronts:
                 # Sort the solutions in the front using crowded distance.
                 _, _, _, crowding_dist_pop_sorted_indices = self.crowding_distance(pareto_front=pareto_front.copy(),
-                                                                                   fitness=fitness)
+                                                                                   fitness=original_fitness)
                 crowding_dist_pop_sorted_indices = list(crowding_dist_pop_sorted_indices)
                 # Append the sorted solutions into the list.
                 solutions_sorted.extend(crowding_dist_pop_sorted_indices)
+        elif len(fitness) > 0 and isinstance(fitness[0], dict):
+            # Single-objective optimization problem with dictionary fitness.
+            solutions_sorted = sorted(range(len(fitness)), key=lambda k: original_fitness[k]["fitness"])
+            # Reverse the sorted solutions so that the best solution comes first.
+            solutions_sorted.reverse()
         elif type(fitness[0]) in pygad.GA.supported_int_float_types:
             # Single-objective optimization problem.
             solutions_sorted = sorted(range(len(fitness)), key=lambda k: fitness[k])
