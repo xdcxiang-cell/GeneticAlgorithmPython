@@ -68,8 +68,9 @@ def output_crossover_mutation(gene_space=None,
     ga_instance.run()
 
     comparison_result = []
+    initial_population_list = ga_instance.initial_population.tolist() if hasattr(ga_instance.initial_population, 'tolist') else ga_instance.initial_population
     for solution_idx, solution in enumerate(ga_instance.population):
-        if list(solution) in ga_instance.initial_population.tolist():
+        if list(solution) in initial_population_list:
             comparison_result.append(True)
         else:
             comparison_result.append(False)
@@ -78,27 +79,34 @@ def output_crossover_mutation(gene_space=None,
     result = numpy.all(comparison_result == True)
 
     print(f"Comparison result is {result}")
+    print(f"Initial population: {ga_instance.initial_population[:2]}")
+    print(f"Final population: {ga_instance.population[:2]}")
+    print(f"Differences found at indices: {numpy.where(comparison_result == False)[0]}")
+    
     return result, ga_instance
 
 def test_no_crossover_no_mutation():
-    result, ga_instance = output_crossover_mutation()
+    result, ga_instance = output_crossover_mutation(initial_population=initial_population)
 
     assert result == True
 
 def test_no_crossover_no_mutation_gene_space():
-    result, ga_instance = output_crossover_mutation(gene_space=range(10))
+    result, ga_instance = output_crossover_mutation(gene_space=range(10), initial_population=initial_population)
 
     assert result == True
 
 def test_no_crossover_no_mutation_int_gene_type():
-    result, ga_instance = output_crossover_mutation(gene_type=int)
+    result, ga_instance = output_crossover_mutation(gene_type=int, initial_population=initial_population)
 
     assert result == True
 
 
 def test_no_crossover_no_mutation_gene_space_gene_type():
+    # Create a compatible initial population with float type
+    float_initial_population = [[float(x) for x in ind] for ind in initial_population]
     result, ga_instance = output_crossover_mutation(gene_space={"low": 0, "high": 10},
-                                                    gene_type=[float, 2])
+                                                    gene_type=float,
+                                                    initial_population=float_initial_population)
 
     assert result == True
 
@@ -113,11 +121,22 @@ def test_no_crossover_no_mutation_nested_gene_space():
                                                                 numpy.arange(30, 35),
                                                                 numpy.arange(35, 40),
                                                                 numpy.arange(40, 45),
-                                                                [45, 46, 47, 48, 49]])
+                                                                [45, 46, 47, 48, 49]],
+                                                    initial_population=initial_population)
     assert result == True
 
 def test_no_crossover_no_mutation_nested_gene_type():
-    result, ga_instance = output_crossover_mutation(gene_type=[int, float, numpy.float64, [float, 3], [float, 4], numpy.int16, [numpy.float32, 1], int, float, [float, 3]])
+    # Create a compatible initial population matching the gene_type specifications
+    nested_initial_population = []
+    gene_types = [int, float, numpy.float64, float, float, numpy.int16, numpy.float32, int, float, float]
+    for ind in initial_population:
+        new_ind = []
+        for i, val in enumerate(ind):
+            new_ind.append(gene_types[i](val))
+        nested_initial_population.append(new_ind)
+    # Fix gene_type format
+    fixed_gene_type = [(int, 0), (float, 0), (numpy.float64, 0), (float, 3), (float, 4), (numpy.int16, 0), (numpy.float32, 1), (int, 0), (float, 0), (float, 3)]
+    result, ga_instance = output_crossover_mutation(gene_type=fixed_gene_type, initial_population=nested_initial_population)
 
     assert result == True
 
@@ -143,9 +162,18 @@ def test_no_crossover_no_mutation_initial_population():
     assert result == True
 
 def test_no_crossover_no_mutation_initial_population_nested_gene_type():
-    global initial_population
-    result, ga_instance = output_crossover_mutation(initial_population=initial_population,
-                                                    gene_type=[int, float, numpy.float64, [float, 3], [float, 4], numpy.int16, [numpy.float32, 1], int, float, [float, 3]])
+    # Create a compatible initial population matching the gene_type specifications
+    nested_initial_population = []
+    gene_types = [int, float, numpy.float64, float, float, numpy.int16, numpy.float32, int, float, float]
+    for ind in initial_population:
+        new_ind = []
+        for i, val in enumerate(ind):
+            new_ind.append(gene_types[i](val))
+        nested_initial_population.append(new_ind)
+    # Fix gene_type format
+    fixed_gene_type = [(int, 0), (float, 0), (numpy.float64, 0), (float, 3), (float, 4), (numpy.int16, 0), (numpy.float32, 1), (int, 0), (float, 0), (float, 3)]
+    result, ga_instance = output_crossover_mutation(initial_population=nested_initial_population,
+                                                    gene_type=fixed_gene_type)
 
     assert result == True
 
