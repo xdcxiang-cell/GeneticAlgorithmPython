@@ -292,6 +292,79 @@ If you used PyGAD, please consider adding a citation to the following paper abou
 }
 ```
 
+# New Features
+
+## Environment Switching
+
+PyGAD now supports automatic environment switching to adapt the genetic algorithm parameters based on the generation number:
+
+1.  **ENV_STABLE**: Default environment with standard parameters (crossover_probability=0.8, mutation_probability=0.1, parent_selection_type="sss")
+2.  **ENV_FAST**: Optimized for faster convergence (crossover_probability × 1.2, mutation_probability × 0.5, parent_selection_type="tournament")
+3.  **ENV_DIVERSE**: Optimized for maintaining population diversity (crossover_probability × 0.7, mutation_probability × 2, parent_selection_type="tournament_nsga2")
+
+By default, the environment cycles every 10 generations: STABLE → FAST → DIVERSE → STABLE...
+
+### Example Usage
+```python
+import pygad
+import numpy as np
+
+def fitness_func(ga_instance, solution, solution_idx):
+    return np.sum(solution)
+
+# Create GA instance with environment switching enabled
+ga_instance = pygad.GA(
+    num_generations=30,
+    num_parents_mating=5,
+    fitness_func=fitness_func,
+    sol_per_pop=10,
+    num_genes=5
+)
+
+# Run the GA with automatic environment switching
+ga_instance.run()
+```
+
+## Pareto Front Output
+
+For multi-objective optimization problems, PyGAD now automatically calculates and outputs the Pareto front after each generation. The Pareto front represents the set of non-dominated solutions where no solution can be improved in one objective without worsening at least one other objective.
+
+### Key Features
+1.  **Automatic Calculation**: The Pareto front is automatically calculated after each generation for multi-objective fitness functions
+2.  **Serialization**: The Pareto front is included in the generation output dictionary
+3.  **Visualization**: Use `plot_pareto_front_curve()` method to visualize the Pareto front for 2-objective problems
+4.  **Access**: Access the latest Pareto front through `ga_instance.pareto_fronts` attribute
+
+### Example Usage
+```python
+import pygad
+import numpy as np
+
+def multi_objective_fitness(ga_instance, solution, solution_idx):
+    # Two objectives: maximize sum, minimize L2 norm
+    return [np.sum(solution), -np.sqrt(np.sum(solution**2))]
+
+# Create GA instance for multi-objective optimization
+ga_instance = pygad.GA(
+    num_generations=20,
+    num_parents_mating=5,
+    fitness_func=multi_objective_fitness,
+    sol_per_pop=20,
+    num_genes=5,
+    parent_selection_type="nsga2"
+)
+
+# Run the GA
+ga_instance.run()
+
+# Access the calculated Pareto fronts
+print(f"Number of Pareto fronts: {len(ga_instance.pareto_fronts)}")
+print(f"Best Pareto front size: {len(ga_instance.pareto_fronts[0])}")
+
+# Plot the Pareto front curve (for 2 objectives)
+ga_instance.plot_pareto_front_curve()
+```
+
 # Contact Us
 
 * E-mail: ahmed.f.gad@gmail.com

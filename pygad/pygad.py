@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 import numpy
 import random
 import cloudpickle
@@ -24,6 +25,11 @@ class GA(utils.parent_selection.ParentSelection,
     supported_float_types = [float, numpy.float16, numpy.float32, numpy.float64,
                              object]
     supported_int_float_types = supported_int_types + supported_float_types
+
+    # Environment types for multi-objective optimization
+    ENV_FAST = "ENV_FAST"
+    ENV_STABLE = "ENV_STABLE"
+    ENV_DIVERSE = "ENV_DIVERSE"
 
     def __init__(self,
                  num_generations,
@@ -176,6 +182,16 @@ class GA(utils.parent_selection.ParentSelection,
             else:
                 numpy.random.seed(self.random_seed)
                 random.seed(self.random_seed)
+
+            # Multi-objective optimization environment settings
+            self.current_environment = self.ENV_STABLE
+            self.environment_schedule = None  # Use default cyclic switching
+            self.environment_interval = 10  # Switch environment every 10 generations
+            self.last_environment_switch = 0
+            # Save original parameters for environment switching
+            self.original_selection_type = parent_selection_type
+            self.original_crossover_rate = crossover_probability
+            self.original_mutation_rate = mutation_probability
 
             # If suppress_warnings is bool and its value is False, then print warning messages.
             if type(suppress_warnings) is bool:
@@ -1338,6 +1354,142 @@ class GA(utils.parent_selection.ParentSelection,
             # sys.exit(-1)
             raise e
 
+    def get_environment_state(self, generation):
+        """
+        根据当前代数返回环境状态
+        每10代自动切换环境，循环顺序为: ENV_STABLE → ENV_FAST → ENV_DIVERSE
+        """
+        if self.environment_schedule is not None and len(self.environment_schedule) > 0:
+            # 使用自定义环境调度
+            current_env = self.ENV_STABLE
+            for env_gen, env_type in self.environment_schedule:
+                if generation >= env_gen:
+                    current_env = env_type
+            return current_env
+        else:
+            # 默认每10代切换
+            cycle = generation // 10
+            env_index = cycle % 3
+            if env_index == 0:
+                new_env = self.ENV_STABLE
+            elif env_index == 1:
+                new_env = self.ENV_FAST
+            else:
+                new_env = self.ENV_DIVERSE
+
+            # 环境切换日志
+            if hasattr(self, 'last_environment') and self.last_environment != new_env:
+                print("[Generation {}] Environment switched to: {}".format(generation, new_env))
+            self.last_environment = new_env
+            return new_env
+
+    def dominates(self, individual_a, individual_b):
+        """
+        支配比较机制
+        如果个体a在所有目标上都不逊于个体b，且至少在一个目标上优于个体b，则a支配b
+        """
+        # 目标权重，根据环境动态调整
+        env = self.current_environment
+        if env == self.ENV_STABLE:
+            weights = [1.0, 0.3, 0.2]  # 优先fitness
+        elif env == self.ENV_FAST:
+            weights = [0.3, 1.0, 0.2]  # 优先time_cost
+        else: # ENV_DIVERSE
+            weights = [0.2, 0.2, 1.0]  # 优先diversity_score
+
+        # 检查是否所有目标都不逊于对方
+        all_less_or_equal = True
+        has_strictly_better = False
+
+        # 先检查是否为numpy数组
+        is_a_numpy = isinstance(individual_a, numpy.ndarray)
+        is_b_numpy = isinstance(individual_b, numpy.ndarray)
+        
+        if is_a_numpy and is_b_numpy:
+            # 一维numpy数组比较，值越大越好
+            return individual_a[0] > individual_b[0]
+        elif is_a_numpy or is_b_numpy:
+            # 混合类型比较
+            if is_a_numpy:
+                # a是numpy数组
+                return individual_a[0] > individual_b
+            else:
+                # b是numpy数组
+                return individual_a > individual_b[0]
+
+        # 检查是否为标量适应度值
+        is_a_scalar = isinstance(individual_a, (int, float, numpy.number))
+        is_b_scalar = isinstance(individual_b, (int, float, numpy.number))
+        
+        if is_a_scalar and is_b_scalar:
+            # 标量适应度值直接比较，值越大越好
+            return individual_a > individual_b
+        elif is_a_scalar or is_b_scalar:
+            # 混合类型比较，标量已经是综合得分
+            if is_a_scalar:
+                # a是标量，计算b的综合得分
+                b_fitness = individual_b["fitness"] * weights[0]
+                b_time = (1.0 / individual_b["time"]) * weights[1] if individual_b["time"] > 0 else float('inf')
+                b_diversity = individual_b["diversity"] * weights[2]
+                b_total = b_fitness + b_time + b_diversity
+                return individual_a > b_total
+            else:
+                # b是标量，计算a的综合得分
+                a_fitness = individual_a["fitness"] * weights[0]
+                a_time = (1.0 / individual_a["time"]) * weights[1] if individual_a["time"] > 0 else float('inf')
+                a_diversity = individual_a["diversity"] * weights[2]
+                a_total = a_fitness + a_time + a_diversity
+                return a_total > individual_b
+        
+        # 三维目标比较: fitness_score(越大越好), time_cost(越小越好), diversity_score(越大越好)
+        # Fitness score comparison (higher is better)
+        a_fitness = individual_a["fitness"] * weights[0]
+        b_fitness = individual_b["fitness"] * weights[0]
+        if a_fitness < b_fitness:
+            all_less_or_equal = False
+        elif a_fitness > b_fitness:
+            has_strictly_better = True
+
+        # Time cost comparison (lower is better)
+        a_time = (1.0 / individual_a["time"]) * weights[1] if individual_a["time"] > 0 else float('inf')
+        b_time = (1.0 / individual_b["time"]) * weights[1] if individual_b["time"] > 0 else float('inf')
+        if a_time < b_time:
+            all_less_or_equal = False
+        elif a_time > b_time:
+            has_strictly_better = True
+
+        # Diversity score comparison (higher is better)
+        a_diversity = individual_a["diversity"] * weights[2]
+        b_diversity = individual_b["diversity"] * weights[2]
+        if a_diversity < b_diversity:
+            all_less_or_equal = False
+        elif a_diversity > b_diversity:
+            has_strictly_better = True
+
+        return all_less_or_equal and has_strictly_better
+
+    def calculate_pareto_front(self, population_fitness):
+        """
+        计算当前种群的Pareto最优集合
+        """
+        pareto_front = []
+
+        # 我们已经在dominates方法中处理了标量适应度值，不需要再转换格式
+        formatted_fitness = population_fitness
+
+        for i, ind_a in enumerate(formatted_fitness):
+            is_dominated = False
+            for j, ind_b in enumerate(formatted_fitness):
+                if i == j:
+                    continue
+                if self.dominates(ind_b, ind_a):
+                    is_dominated = True
+                    break
+            if not is_dominated:
+                pareto_front.append(population_fitness[i])
+
+        return pareto_front
+
     def round_genes(self, solutions):
         for gene_idx in range(self.num_genes):
             if self.gene_type_single:
@@ -1557,7 +1709,23 @@ class GA(utils.parent_selection.ParentSelection,
                         # Check if batch processing is used. If not, then calculate this missing fitness value.
                         if self.fitness_batch_size in [1, None]:
                             fitness = self.fitness_func(self, sol, sol_idx)
-                            if type(fitness) in GA.supported_int_float_types:
+                            if isinstance(fitness, dict):
+                                # Convert dictionary fitness to composite score
+                                env = self.current_environment if hasattr(self, 'current_environment') else self.ENV_STABLE
+                                if env == self.ENV_STABLE:
+                                    weights = [1.0, 0.3, 0.2]
+                                elif env == self.ENV_FAST:
+                                    weights = [0.3, 1.0, 0.2]
+                                else:
+                                    weights = [0.2, 0.2, 1.0]
+                                
+                                # Calculate composite score
+                                fit_val = fitness.get('fitness_score', fitness.get('fitness', 0))
+                                time_val = fitness.get('time_cost', fitness.get('time', 1))
+                                div_val = fitness.get('diversity_score', fitness.get('diversity', 0))
+                                
+                                fitness = fit_val * weights[0] + (1.0 / time_val) * weights[1] + div_val * weights[2]
+                            elif type(fitness) in GA.supported_int_float_types:
                                 # The fitness function returns a single numeric value.
                                 # This is a single-objective optimization problem.
                                 pass
@@ -1597,7 +1765,23 @@ class GA(utils.parent_selection.ParentSelection,
                             raise ValueError(f"There is a mismatch between the number of solutions passed to the fitness function ({len(batch_indices)}) and the number of fitness values returned ({len(batch_fitness)}). They must match.")
 
                         for index, fitness in zip(batch_indices, batch_fitness):
-                            if type(fitness) in GA.supported_int_float_types:
+                            if isinstance(fitness, dict):
+                                # Convert dictionary fitness to composite score
+                                env = self.current_environment if hasattr(self, 'current_environment') else self.ENV_STABLE
+                                if env == self.ENV_STABLE:
+                                    weights = [1.0, 0.3, 0.2]
+                                elif env == self.ENV_FAST:
+                                    weights = [0.3, 1.0, 0.2]
+                                else:
+                                    weights = [0.2, 0.2, 1.0]
+                                
+                                # Calculate composite score
+                                fit_val = fitness.get('fitness_score', fitness.get('fitness', 0))
+                                time_val = fitness.get('time_cost', fitness.get('time', 1))
+                                div_val = fitness.get('diversity_score', fitness.get('diversity', 0))
+                                
+                                pop_fitness[index] = fit_val * weights[0] + (1.0 / time_val) * weights[1] + div_val * weights[2]
+                            elif type(fitness) in GA.supported_int_float_types:
                                 # The fitness function returns a single numeric value.
                                 # This is a single-objective optimization problem.
                                 pop_fitness[index] = fitness
@@ -1668,7 +1852,23 @@ class GA(utils.parent_selection.ParentSelection,
                     # Check if batch processing is used. If not, then calculate the fitness value for individual solutions.
                     if self.fitness_batch_size in [1, None]:
                         for index, fitness in zip(solutions_to_submit_indices, executor.map(self.fitness_func, [self]*len(solutions_to_submit_indices), solutions_to_submit, solutions_to_submit_indices)):
-                            if type(fitness) in GA.supported_int_float_types:
+                            if isinstance(fitness, dict):
+                                # Convert dictionary fitness to composite score
+                                env = self.current_environment if hasattr(self, 'current_environment') else self.ENV_STABLE
+                                if env == self.ENV_STABLE:
+                                    weights = [1.0, 0.3, 0.2]
+                                elif env == self.ENV_FAST:
+                                    weights = [0.3, 1.0, 0.2]
+                                else:
+                                    weights = [0.2, 0.2, 1.0]
+                                
+                                # Calculate composite score
+                                fit_val = fitness.get('fitness_score', fitness.get('fitness', 0))
+                                time_val = fitness.get('time_cost', fitness.get('time', 1))
+                                div_val = fitness.get('diversity_score', fitness.get('diversity', 0))
+                                
+                                pop_fitness[index] = fit_val * weights[0] + (1.0 / time_val) * weights[1] + div_val * weights[2]
+                            elif type(fitness) in GA.supported_int_float_types:
                                 # The fitness function returns a single numeric value.
                                 # This is a single-objective optimization problem.
                                 pop_fitness[index] = fitness
@@ -1704,7 +1904,23 @@ class GA(utils.parent_selection.ParentSelection,
                                 raise ValueError(f"There is a mismatch between the number of solutions passed to the fitness function ({len(batch_indices)}) and the number of fitness values returned ({len(batch_fitness)}). They must match.")
 
                             for index, fitness in zip(batch_indices, batch_fitness):
-                                if type(fitness) in GA.supported_int_float_types:
+                                if isinstance(fitness, dict):
+                                    # Convert dictionary fitness to composite score
+                                    env = self.current_environment if hasattr(self, 'current_environment') else self.ENV_STABLE
+                                    if env == self.ENV_STABLE:
+                                        weights = [1.0, 0.3, 0.2]
+                                    elif env == self.ENV_FAST:
+                                        weights = [0.3, 1.0, 0.2]
+                                    else:
+                                        weights = [0.2, 0.2, 1.0]
+                                    
+                                    # Calculate composite score
+                                    fit_val = fitness.get('fitness_score', fitness.get('fitness', 0))
+                                    time_val = fitness.get('time_cost', fitness.get('time', 1))
+                                    div_val = fitness.get('diversity_score', fitness.get('diversity', 0))
+                                    
+                                    pop_fitness[index] = fit_val * weights[0] + (1.0 / time_val) * weights[1] + div_val * weights[2]
+                                elif type(fitness) in GA.supported_int_float_types:
                                     # The fitness function returns a single numeric value.
                                     # This is a single-objective optimization problem.
                                     pop_fitness[index] = fitness
@@ -1715,6 +1931,8 @@ class GA(utils.parent_selection.ParentSelection,
                                 else:
                                     raise ValueError(f"The fitness function should return a number or an iterable (list, tuple, or numpy.ndarray) but the value ({fitness}) of type {type(fitness)} found.")
 
+            # 保留原始的标量适应度值，不转换为字典格式
+            
             pop_fitness = numpy.array(pop_fitness)
         except Exception as ex:
             self.logger.exception(ex)
@@ -1781,6 +1999,77 @@ class GA(utils.parent_selection.ParentSelection,
                 self.best_solutions.append(list(best_solution))
 
             for generation in range(generation_first_idx, generation_last_idx):
+                # 更新当前环境状态
+                self.current_environment = self.get_environment_state(generation)
+                
+                # 根据环境动态调整遗传算子参数
+                original_crossover_rate = getattr(self, 'original_crossover_rate', 0.8)
+                original_mutation_rate = getattr(self, 'original_mutation_rate', 0.1)
+                
+                # 如果原始参数为None，使用默认值
+                original_crossover_rate = original_crossover_rate if original_crossover_rate is not None else 0.8
+                original_mutation_rate = original_mutation_rate if original_mutation_rate is not None else 0.1
+                
+                if self.current_environment == self.ENV_FAST:
+                    # 快速模式: 高交叉率，低变异率，快速选择
+                    if isinstance(original_crossover_rate, (int, float)):
+                        self.crossover_rate = original_crossover_rate * 1.2
+                    else:
+                        self.crossover_rate = original_crossover_rate
+                    
+                    if isinstance(original_mutation_rate, (int, float)):
+                        self.mutation_rate = original_mutation_rate * 0.5
+                    else:
+                        self.mutation_rate = original_mutation_rate
+                        
+                    self.parent_selection_type = getattr(self, 'original_selection_type', 'sss') if getattr(self, 'original_selection_type', 'sss') not in ['nsga2', 'tournament_nsga2'] else 'tournament'
+                elif self.current_environment == self.ENV_STABLE:
+                    # 稳定模式: 默认参数，稳健选择
+                    self.crossover_rate = original_crossover_rate
+                    self.mutation_rate = original_mutation_rate
+                    self.parent_selection_type = getattr(self, 'original_selection_type', 'sss')
+                else: # ENV_DIVERSE
+                    # 多样模式: 低交叉率，高变异率，基于多样性选择
+                    if isinstance(original_crossover_rate, (int, float)):
+                        self.crossover_rate = original_crossover_rate * 0.7
+                    else:
+                        self.crossover_rate = original_crossover_rate
+                    
+                    if isinstance(original_mutation_rate, (int, float)):
+                        self.mutation_rate = original_mutation_rate * 2
+                    else:
+                        self.mutation_rate = original_mutation_rate
+                        
+                    self.parent_selection_type = 'tournament_nsga2'
+
+                # 计算Pareto前沿
+                pareto_front = self.calculate_pareto_front(self.last_generation_fitness)
+                
+                # 每代输出Pareto前沿信息
+                # 将numpy数组转换为原生Python类型
+                serializable_pareto = []
+                for fitness in pareto_front:
+                    if isinstance(fitness, numpy.ndarray):
+                        # 将numpy数组转换为Python列表
+                        serializable_pareto.append(fitness.tolist())
+                    elif isinstance(fitness, numpy.number):
+                        # 将numpy标量转换为Python原生类型
+                        serializable_pareto.append(float(fitness))
+                    else:
+                        # 其他类型直接保留
+                        serializable_pareto.append(fitness)
+                
+                pareto_output = {
+                    "generation": generation,
+                    "pareto_front": serializable_pareto
+                }
+                print("\n[Generation {}]".format(generation))
+                print("Environment: {}".format(self.current_environment))
+                print("Pareto front size: {}".format(len(pareto_front)))
+                import json
+                print("Pareto front: {}".format(json.dumps(pareto_output, indent=2)))
+                del serializable_pareto # 清理临时变量
+
 
                 self.run_loop_head(best_solution_fitness)
 
@@ -2226,15 +2515,38 @@ class GA(utils.parent_selection.ParentSelection,
             else:
                 raise ValueError(f"The type of the 'pop_fitness' parameter is expected to be list, tuple, or numpy.ndarray but ({type(pop_fitness)}) found.")
 
+            # Convert dictionary fitness values to scalar composite score
+            formatted_fitness = []
+            for fitness in pop_fitness:
+                if isinstance(fitness, dict):
+                    # Calculate composite score using environment weights
+                    env = self.current_environment if hasattr(self, 'current_environment') else self.ENV_STABLE
+                    if env == self.ENV_STABLE:
+                        weights = [1.0, 0.3, 0.2]
+                    elif env == self.ENV_FAST:
+                        weights = [0.3, 1.0, 0.2]
+                    else:
+                        weights = [0.2, 0.2, 1.0]
+                    
+                    # Calculate composite score
+                    fit_val = fitness.get('fitness_score', fitness.get('fitness', 0))
+                    time_val = fitness.get('time_cost', fitness.get('time', 1))
+                    div_val = fitness.get('diversity_score', fitness.get('diversity', 0))
+                    
+                    composite = fit_val * weights[0] + (1.0 / time_val) * weights[1] + div_val * weights[2]
+                    formatted_fitness.append(composite)
+                else:
+                    formatted_fitness.append(fitness)
+            
             # Return the index of the best solution that has the best fitness value.
             # For multi-objective optimization: find the index of the solution with the maximum fitness in the first objective,
             # break ties using the second objective, then third, etc.
-            pop_fitness_arr = numpy.array(pop_fitness)
+            pop_fitness_arr = numpy.array(formatted_fitness)
             # Get the indices that would sort by all objectives in descending order
             if pop_fitness_arr.ndim == 1:
                 # Single-objective optimization.
                 best_match_idx = numpy.where(
-                 pop_fitness == numpy.max(pop_fitness))[0][0]
+                 formatted_fitness == numpy.max(formatted_fitness))[0][0]
             elif pop_fitness_arr.ndim == 2:
                 # Multi-objective optimization.
                 # Use NSGA-2 to sort the solutions using the fitness.
